@@ -171,6 +171,8 @@ export interface CodexChatReasoning {
   effortValueMode?: CodexChatEffortValueMode;
   // 声明性字段：标注上游 reasoning 回传位置。当前提取靠穷举字段，未读取此值（think_tags 尚未接线）。
   outputFormat?: CodexChatReasoningOutputFormat;
+  // 上游是否接受 image_url 等多模态 content part；纯文本上游（如 DeepSeek）设为 false。
+  supportsMultimodal?: boolean;
 }
 
 // 供应商元数据（字段名与后端一致，保持 snake_case）

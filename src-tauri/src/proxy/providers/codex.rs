@@ -151,15 +151,23 @@ pub fn resolve_codex_chat_reasoning_config(
     provider: &Provider,
     body: &JsonValue,
 ) -> Option<CodexChatReasoningConfig> {
-    if let Some(config) = provider
+    let mut config = if let Some(config) = provider
         .meta
         .as_ref()
         .and_then(|meta| meta.codex_chat_reasoning.clone())
     {
-        return Some(normalize_codex_chat_reasoning_config(config));
+        normalize_codex_chat_reasoning_config(config)
+    } else {
+        infer_codex_chat_reasoning_config(provider, body)?
+    };
+
+    if config.supports_multimodal.is_none() {
+        if let Some(inferred) = infer_codex_chat_reasoning_config(provider, body) {
+            config.supports_multimodal = inferred.supports_multimodal;
+        }
     }
 
-    infer_codex_chat_reasoning_config(provider, body)
+    Some(config)
 }
 
 fn normalize_codex_chat_reasoning_config(
@@ -215,6 +223,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("reasoning_effort".to_string()),
             effort_value_mode: Some("deepseek".to_string()),
             output_format: Some("reasoning_content".to_string()),
+            supports_multimodal: Some(false),
         });
     }
 
@@ -229,6 +238,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("reasoning_effort".to_string()),
             effort_value_mode: Some("low_high".to_string()),
             output_format: Some("reasoning".to_string()),
+            ..Default::default()
         });
     }
 
@@ -240,6 +250,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         });
     }
 
@@ -251,6 +262,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         });
     }
 
@@ -262,6 +274,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         });
     }
 
@@ -273,6 +286,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_details".to_string()),
+            ..Default::default()
         });
     }
 
@@ -284,6 +298,7 @@ fn infer_codex_chat_reasoning_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         });
     }
 
@@ -313,6 +328,7 @@ fn infer_aggregator_platform_config(
             effort_param: Some("reasoning.effort".to_string()),
             effort_value_mode: Some("openrouter".to_string()),
             output_format: Some("auto".to_string()),
+            ..Default::default()
         });
     }
 
@@ -327,6 +343,7 @@ fn infer_aggregator_platform_config(
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         });
     }
 
@@ -873,6 +890,7 @@ wire_api = "chat"
         assert_eq!(config.supports_thinking, Some(true));
         assert_eq!(config.supports_effort, Some(true));
         assert_eq!(config.effort_value_mode.as_deref(), Some("deepseek"));
+        assert_eq!(config.supports_multimodal, Some(false));
     }
 
     #[test]
@@ -896,6 +914,7 @@ wire_api = "chat"
                 effort_param: Some("none".to_string()),
                 effort_value_mode: None,
                 output_format: Some("auto".to_string()),
+                ..Default::default()
             }),
             ..Default::default()
         });
@@ -907,6 +926,7 @@ wire_api = "chat"
         assert_eq!(config.supports_thinking, Some(false));
         assert_eq!(config.supports_effort, Some(false));
         assert_eq!(config.thinking_param.as_deref(), Some("none"));
+        assert_eq!(config.supports_multimodal, Some(false));
     }
 
     #[test]

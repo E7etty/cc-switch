@@ -20,6 +20,15 @@ use crate::proxy::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+const IMAGE_OMITTED_PLACEHOLDER: &str =
+    "[Image omitted: upstream provider does not support vision input]";
+
+fn codex_chat_supports_multimodal(config: Option<&CodexChatReasoningConfig>) -> bool {
+    config
+        .and_then(|value| value.supports_multimodal)
+        .unwrap_or(true)
+}
+
 const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
     "frequency_penalty",
     "logit_bias",
@@ -276,7 +285,12 @@ pub fn responses_to_chat_completions_with_reasoning(
     }
 
     if let Some(input) = body.get("input") {
-        append_responses_input_as_chat_messages(input, &mut messages, &tool_context)?;
+        append_responses_input_as_chat_messages(
+            input,
+            &mut messages,
+            &tool_context,
+            codex_chat_supports_multimodal(reasoning_config),
+        )?;
     }
     let messages = collapse_system_messages_to_head(messages);
     result["messages"] = json!(messages);
@@ -552,6 +566,7 @@ fn append_responses_input_as_chat_messages(
     input: &Value,
     messages: &mut Vec<Value>,
     tool_context: &CodexToolContext,
+    supports_multimodal: bool,
 ) -> Result<(), ProxyError> {
     let mut pending_tool_calls = Vec::new();
     let mut pending_reasoning: Option<String> = None;
@@ -573,6 +588,7 @@ fn append_responses_input_as_chat_messages(
                     &mut pending_reasoning,
                     &mut last_assistant_index,
                     tool_context,
+                    supports_multimodal,
                 )?;
             }
         }
@@ -584,6 +600,7 @@ fn append_responses_input_as_chat_messages(
                 &mut pending_reasoning,
                 &mut last_assistant_index,
                 tool_context,
+                supports_multimodal,
             )?;
         }
         _ => {}
@@ -606,6 +623,7 @@ fn append_responses_item_as_chat_message(
     pending_reasoning: &mut Option<String>,
     last_assistant_index: &mut Option<usize>,
     tool_context: &CodexToolContext,
+    supports_multimodal: bool,
 ) -> Result<(), ProxyError> {
     let item_type = item.get("type").and_then(|v| v.as_str());
     match item_type {
@@ -702,7 +720,8 @@ fn append_responses_item_as_chat_message(
                 last_assistant_index,
             );
             if item.get("role").is_some() || item.get("content").is_some() {
-                let message = responses_message_item_to_chat_message(item, pending_reasoning);
+                let message =
+                    responses_message_item_to_chat_message(item, pending_reasoning, supports_multimodal);
                 update_last_assistant_index(messages, &message, last_assistant_index);
                 messages.push(message);
             }
@@ -715,7 +734,8 @@ fn append_responses_item_as_chat_message(
                 last_assistant_index,
             );
             if item.get("role").is_some() || item.get("content").is_some() {
-                let message = responses_message_item_to_chat_message(item, pending_reasoning);
+                let message =
+                    responses_message_item_to_chat_message(item, pending_reasoning, supports_multimodal);
                 update_last_assistant_index(messages, &message, last_assistant_index);
                 messages.push(message);
             }
@@ -748,12 +768,13 @@ fn flush_pending_tool_calls(
 fn responses_message_item_to_chat_message(
     item: &Value,
     pending_reasoning: &mut Option<String>,
+    supports_multimodal: bool,
 ) -> Value {
     let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
     let chat_role = responses_role_to_chat_role(role);
     let content = item
         .get("content")
-        .map(|value| responses_content_to_chat_content(chat_role, value))
+        .map(|value| responses_content_to_chat_content(chat_role, value, supports_multimodal))
         .unwrap_or(Value::Null);
 
     let mut message = json!({
@@ -938,7 +959,7 @@ fn responses_reasoning_item_text(item: &Value) -> Option<String> {
     extract_reasoning_summary_text(item)
 }
 
-fn responses_content_to_chat_content(_role: &str, content: &Value) -> Value {
+fn responses_content_to_chat_content(_role: &str, content: &Value, supports_multimodal: bool) -> Value {
     if content.is_null() || content.is_string() {
         return content.clone();
     }
@@ -974,17 +995,24 @@ fn responses_content_to_chat_content(_role: &str, content: &Value) -> Value {
                 }
             }
             "input_image" => {
-                if let Some(image_url) = part.get("image_url") {
-                    let image_url = if image_url.is_object() {
-                        image_url.clone()
-                    } else {
-                        json!({ "url": image_url.as_str().unwrap_or_default() })
-                    };
+                if supports_multimodal {
+                    if let Some(image_url) = part.get("image_url") {
+                        let image_url = if image_url.is_object() {
+                            image_url.clone()
+                        } else {
+                            json!({ "url": image_url.as_str().unwrap_or_default() })
+                        };
+                        chat_parts.push(json!({
+                            "type": "image_url",
+                            "image_url": image_url
+                        }));
+                        has_non_text_part = true;
+                    }
+                } else {
                     chat_parts.push(json!({
-                        "type": "image_url",
-                        "image_url": image_url
+                        "type": "text",
+                        "text": IMAGE_OMITTED_PLACEHOLDER
                     }));
-                    has_non_text_part = true;
                 }
             }
             "input_file" => {
@@ -1963,6 +1991,36 @@ mod tests {
     }
 
     #[test]
+    fn responses_request_to_chat_strips_images_for_text_only_upstream() {
+        let input = json!({
+            "model": "deepseek-v4-pro",
+            "input": [
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "Describe this"},
+                        {"type": "input_image", "image_url": "data:image/png;base64,abc"}
+                    ]
+                }
+            ]
+        });
+        let config = CodexChatReasoningConfig {
+            supports_multimodal: Some(false),
+            ..Default::default()
+        };
+
+        let result =
+            responses_to_chat_completions_with_reasoning(input, Some(&config)).unwrap();
+
+        assert_eq!(result["messages"][0]["role"], "user");
+        assert!(result["messages"][0]["content"].is_string());
+        assert_eq!(
+            result["messages"][0]["content"].as_str().unwrap(),
+            format!("Describe this\n{IMAGE_OMITTED_PLACEHOLDER}")
+        );
+    }
+
+    #[test]
     fn responses_request_to_chat_exposes_tool_search_and_loaded_namespace_tools() {
         let input = json!({
             "model": "gpt-5.4",
@@ -2104,6 +2162,7 @@ mod tests {
             effort_param: Some("reasoning_effort".to_string()),
             effort_value_mode: Some("deepseek".to_string()),
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         };
 
         let result = responses_to_chat_completions_with_reasoning(input, Some(&config)).unwrap();
@@ -2123,6 +2182,7 @@ mod tests {
             effort_param: Some("reasoning.effort".to_string()),
             effort_value_mode: Some("openrouter".to_string()),
             output_format: Some("auto".to_string()),
+            ..Default::default()
         };
 
         // max 不在 OpenRouter 枚举内（见 openclaw#77350），必须钳成 xhigh，
@@ -2164,6 +2224,7 @@ mod tests {
             effort_param: Some("reasoning.effort".to_string()),
             effort_value_mode: Some("openrouter".to_string()),
             output_format: Some("auto".to_string()),
+            ..Default::default()
         };
 
         let input = json!({
@@ -2191,6 +2252,7 @@ mod tests {
             effort_param: Some("reasoning_effort".to_string()),
             effort_value_mode: Some("deepseek".to_string()),
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         };
 
         let input = json!({
@@ -2220,6 +2282,7 @@ mod tests {
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         };
 
         let result = responses_to_chat_completions_with_reasoning(input, Some(&config)).unwrap();
@@ -2242,6 +2305,7 @@ mod tests {
             effort_param: Some("none".to_string()),
             effort_value_mode: None,
             output_format: Some("reasoning_content".to_string()),
+            ..Default::default()
         };
 
         let result = responses_to_chat_completions_with_reasoning(input, Some(&config)).unwrap();

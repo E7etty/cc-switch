@@ -381,6 +381,11 @@ pub struct CodexChatReasoningConfig {
     /// 靠穷举字段提取、并不读取本字段；保留作文档说明与未来按格式分发（如 think_tags）的预留。
     #[serde(rename = "outputFormat", skip_serializing_if = "Option::is_none")]
     pub output_format: Option<String>,
+    /// 上游 Chat Completions 是否接受 `image_url` 等多模态 content part。
+    /// 未声明时默认 `true`；纯文本上游（如 DeepSeek）应设为 `false`，
+    /// 路由会把 `input_image` 降级为占位文本，避免上游 400。
+    #[serde(rename = "supportsMultimodal", skip_serializing_if = "Option::is_none")]
+    pub supports_multimodal: Option<bool>,
 }
 
 /// 供应商元数据
